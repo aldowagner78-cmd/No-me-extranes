@@ -1,0 +1,456 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  onAuthStateChanged,
+  signInWithCustomToken
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  onSnapshot, 
+  query, 
+  orderBy, 
+  serverTimestamp,
+  doc,
+  updateDoc,
+  deleteDoc
+} from 'firebase/firestore';
+import { 
+  Heart, 
+  Calendar, 
+  Gamepad2, 
+  MessageCircle, 
+  Plus, 
+  Trash2, 
+  Send,
+  RefreshCw,
+  Home
+} from 'lucide-react';
+
+// --- Configuración de Firebase ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+// --- Componentes ---
+
+// 1. Vista de Eventos
+const EventsView = ({ user }) => {
+  const [events, setEvents] = useState([]);
+  const [newEventTitle, setNewEventTitle] = useState('');
+  const [newEventDate, setNewEventDate] = useState('');
+  const [showForm, setShowForm] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+    const q = query(
+      collection(db, 'artifacts', appId, 'public', 'data', 'shared_events'), 
+      orderBy('date', 'asc')
+    );
+    
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const eventsData = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      }));
+      setEvents(eventsData);
+    }, (error) => console.error("Error events:", error));
+
+    return () => unsubscribe();
+  }, [user]);
+
+  const addEvent = async (e) => {
+    e.preventDefault();
+    if (!newEventTitle || !newEventDate) return;
+
+    await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'shared_events'), {
+      title: newEventTitle,
+      date: newEventDate,
+      createdBy: user.uid,
+      createdAt: serverTimestamp()
+    });
+    setNewEventTitle('');
+    setNewEventDate('');
+    setShowForm(false);
+  };
+
+  const deleteEvent = async (id) => {
+    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'shared_events', id));
+  };
+
+  const getDaysLeft = (dateString) => {
+    const eventDate = new Date(dateString);
+    const today = new Date();
+    const diffTime = eventDate - today;
+    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
+    return diffDays;
+  };
+
+  return (
+    <div className="p-4 space-y-4 pb-24">
+      <div className="flex justify-between items-center mb-6">
+        <h2 className="text-2xl font-bold text-slate-800">Nuestros Momentos</h2>
+        <button 
+          onClick={() => setShowForm(!showForm)}
+          className="bg-rose-500 text-white p-2 rounded-full shadow-lg hover:bg-rose-600 transition"
+        >
+          <Plus size={24} />
+        </button>
+      </div>
+
+      {showForm && (
+        <form onSubmit={addEvent} className="bg-white p-4 rounded-xl shadow-md mb-4 animate-in fade-in slide-in-from-top-4">
+          <input
+            type="text"
+            placeholder="Título del evento (ej: Visita de Mamá)"
+            className="w-full p-3 border border-slate-200 rounded-lg mb-3 outline-none focus:ring-2 focus:ring-rose-300"
+            value={newEventTitle}
+            onChange={(e) => setNewEventTitle(e.target.value)}
+          />
+          <input
+            type="date"
+            className="w-full p-3 border border-slate-200 rounded-lg mb-3 outline-none focus:ring-2 focus:ring-rose-300"
+            value={newEventDate}
+            onChange={(e) => setNewEventDate(e.target.value)}
+          />
+          <button type="submit" className="w-full bg-slate-800 text-white py-3 rounded-lg font-medium">
+            Guardar Evento
+          </button>
+        </form>
+      )}
+
+      <div className="space-y-3">
+        {events.length === 0 ? (
+          <div className="text-center text-slate-400 py-10">
+            <p>No hay eventos programados.</p>
+            <p className="text-sm">¡Añade uno para empezar la cuenta atrás!</p>
+          </div>
+        ) : (
+          events.map(ev => {
+            const days = getDaysLeft(ev.date);
+            return (
+              <div key={ev.id} className="bg-white p-4 rounded-xl shadow-sm border-l-4 border-rose-400 flex justify-between items-center relative overflow-hidden">
+                <div>
+                  <h3 className="font-semibold text-lg text-slate-800">{ev.title}</h3>
+                  <p className="text-slate-500 text-sm">
+                    {new Date(ev.date).toLocaleDateString('es-ES', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+                  </p>
+                </div>
+                <div className="text-center bg-rose-50 rounded-lg p-2 min-w-[80px]">
+                  <span className={`text-2xl font-bold ${days < 0 ? 'text-slate-400' : 'text-rose-600'}`}>
+                    {days < 0 ? 'Pasó' : days}
+                  </span>
+                  <p className="text-xs text-rose-400 uppercase font-bold">Días</p>
+                </div>
+                <button 
+                  onClick={() => deleteEvent(ev.id)}
+                  className="absolute top-2 right-2 text-slate-300 hover:text-red-500"
+                >
+                  <Trash2 size={16} />
+                </button>
+              </div>
+            )
+          })
+        )}
+      </div>
+    </div>
+  );
+};
+
+// 2. Vista de Juegos (Tic Tac Toe Sincronizado)
+const GamesView = ({ user }) => {
+  const [board, setBoard] = useState(Array(9).fill(null));
+  const [xIsNext, setXIsNext] = useState(true);
+  const [gameId, setGameId] = useState('main_game'); // Single shared game for simplicity
+
+  useEffect(() => {
+    if (!user) return;
+    const gameDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'games', gameId);
+    
+    const unsubscribe = onSnapshot(gameDocRef, (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        setBoard(data.board);
+        setXIsNext(data.xIsNext);
+      } else {
+        // Initialize if not exists
+        updateDoc(gameDocRef, { board: Array(9).fill(null), xIsNext: true }).catch(() => {
+            // If update fails because doc doesn't exist, create it via setDoc logic equivalent
+            // Using a workaround since setDoc isn't imported to keep imports clean, usually addDoc is safer for lists
+            // For this specific 'singleton' game, we assume existence or create it once.
+             addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'games'), {
+                 // Creating a random one if main fails, but let's try to just write to it
+             });
+        });
+      }
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  // Helper to init game if missing (using a button)
+  const resetGame = async () => {
+    // We use a specific ID structure for the shared game
+    // Note: In a real app we'd use setDoc, here we use update on a known ID or manage differently.
+    // To simplify: we will just use a specific document path logic in a collection.
+    // Let's use a simpler approach: Just a collection of moves? No, board state is better.
+    // Since we are limited in imports, let's just create a new game document every time we reset and listen to the latest created.
+    
+    await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'game_states'), {
+      board: Array(9).fill(null),
+      xIsNext: true,
+      createdAt: serverTimestamp()
+    });
+  };
+
+  // Improved Game Logic: Listen to the LATEST game created
+  useEffect(() => {
+    if (!user) return;
+    const q = query(
+      collection(db, 'artifacts', appId, 'public', 'data', 'game_states'),
+      orderBy('createdAt', 'desc')
+    );
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      if (!snapshot.empty) {
+        const latestGame = snapshot.docs[0];
+        setGameId(latestGame.id);
+        setBoard(latestGame.data().board);
+        setXIsNext(latestGame.data().xIsNext);
+      }
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  const handleClick = async (i) => {
+    if (calculateWinner(board) || board[i]) return;
+    const newBoard = board.slice();
+    newBoard[i] = xIsNext ? 'X' : 'O';
+    
+    // Update Firestore
+    const gameRef = doc(db, 'artifacts', appId, 'public', 'data', 'game_states', gameId);
+    await updateDoc(gameRef, {
+      board: newBoard,
+      xIsNext: !xIsNext
+    });
+  };
+
+  const winner = calculateWinner(board);
+  const status = winner ? `Ganador: ${winner}` : `Turno de: ${xIsNext ? 'X' : 'O'}`;
+
+  return (
+    <div className="flex flex-col items-center justify-center h-full p-4 space-y-8 pb-24">
+      <div className="text-center space-y-2">
+        <h2 className="text-3xl font-bold text-slate-800">Tres en Línea</h2>
+        <p className="text-rose-500 font-medium text-xl">{status}</p>
+      </div>
+
+      <div className="grid grid-cols-3 gap-3 bg-slate-200 p-3 rounded-xl shadow-inner">
+        {board.map((square, i) => (
+          <button
+            key={i}
+            onClick={() => handleClick(i)}
+            className={`w-20 h-20 bg-white rounded-lg text-4xl font-bold flex items-center justify-center shadow-sm transition-all ${
+              square === 'X' ? 'text-rose-500' : 'text-slate-600'
+            } hover:bg-rose-50`}
+          >
+            {square}
+          </button>
+        ))}
+      </div>
+
+      <button 
+        onClick={resetGame}
+        className="flex items-center gap-2 bg-slate-800 text-white px-6 py-3 rounded-full shadow-lg hover:bg-slate-700 transition"
+      >
+        <RefreshCw size={20} />
+        Nuevo Juego
+      </button>
+    </div>
+  );
+};
+
+// 3. Vista de Chat/Notas
+const ChatView = ({ user }) => {
+  const [messages, setMessages] = useState([]);
+  const [newMessage, setNewMessage] = useState('');
+  const messagesEndRef = useRef(null);
+
+  useEffect(() => {
+    if (!user) return;
+    const q = query(
+      collection(db, 'artifacts', appId, 'public', 'data', 'shared_chat'),
+      orderBy('createdAt', 'asc')
+    );
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const msgs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setMessages(msgs);
+      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  const sendMessage = async (e) => {
+    e.preventDefault();
+    if (!newMessage.trim()) return;
+    
+    await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'shared_chat'), {
+      text: newMessage,
+      sender: user.uid,
+      createdAt: serverTimestamp()
+    });
+    setNewMessage('');
+  };
+
+  return (
+    <div className="flex flex-col h-[calc(100vh-80px)]">
+      <div className="bg-white p-4 shadow-sm z-10">
+        <h2 className="text-xl font-bold text-slate-800">Mensajes de Cariño</h2>
+      </div>
+      
+      <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50">
+        {messages.map((msg) => {
+          const isMe = msg.sender === user.uid;
+          return (
+            <div key={msg.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
+              <div className={`max-w-[80%] p-3 rounded-2xl shadow-sm ${
+                isMe ? 'bg-rose-500 text-white rounded-br-none' : 'bg-white text-slate-700 rounded-bl-none'
+              }`}>
+                {msg.text}
+              </div>
+            </div>
+          );
+        })}
+        <div ref={messagesEndRef} />
+      </div>
+
+      <form onSubmit={sendMessage} className="p-3 bg-white border-t flex gap-2 pb-24">
+        <input
+          type="text"
+          value={newMessage}
+          onChange={(e) => setNewMessage(e.target.value)}
+          placeholder="Escribe algo bonito..."
+          className="flex-1 p-3 bg-slate-100 rounded-full outline-none focus:ring-2 focus:ring-rose-300"
+        />
+        <button type="submit" className="bg-slate-800 text-white p-3 rounded-full hover:bg-slate-700">
+          <Send size={20} />
+        </button>
+      </form>
+    </div>
+  );
+};
+
+// 4. Vista Home
+const HomeView = ({ setTab, user }) => (
+  <div className="p-6 flex flex-col items-center justify-center h-full text-center space-y-8 pb-24 animate-in zoom-in-95 duration-500">
+    <div className="relative">
+      <div className="absolute inset-0 bg-rose-200 rounded-full blur-xl opacity-50 animate-pulse"></div>
+      <Heart className="text-rose-500 w-24 h-24 relative z-10 drop-shadow-sm" fill="currentColor" />
+    </div>
+    
+    <div className="space-y-2">
+      <h1 className="text-3xl font-bold text-slate-800">Nuestra Conexión</h1>
+      <p className="text-slate-500 max-w-xs mx-auto">
+        Aunque estemos lejos, este espacio nos mantiene cerca.
+      </p>
+    </div>
+
+    <div className="grid grid-cols-2 gap-4 w-full max-w-sm">
+      <button onClick={() => setTab('events')} className="bg-white p-6 rounded-2xl shadow-md hover:shadow-lg transition flex flex-col items-center gap-2 group">
+        <Calendar className="text-rose-500 group-hover:scale-110 transition" size={32} />
+        <span className="font-semibold text-slate-700">Eventos</span>
+      </button>
+      <button onClick={() => setTab('games')} className="bg-white p-6 rounded-2xl shadow-md hover:shadow-lg transition flex flex-col items-center gap-2 group">
+        <Gamepad2 className="text-indigo-500 group-hover:scale-110 transition" size={32} />
+        <span className="font-semibold text-slate-700">Jugar</span>
+      </button>
+      <button onClick={() => setTab('chat')} className="col-span-2 bg-gradient-to-r from-rose-400 to-rose-500 text-white p-6 rounded-2xl shadow-md hover:shadow-lg transition flex flex-col items-center gap-2">
+        <MessageCircle className="animate-bounce" size={32} />
+        <span className="font-semibold">Hablar Ahora</span>
+      </button>
+    </div>
+  </div>
+);
+
+// --- Componente Principal App ---
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [activeTab, setActiveTab] = useState('home');
+
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      if (u) setUser(u);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  if (!user) return (
+    <div className="h-screen w-screen flex items-center justify-center bg-slate-50 text-slate-400">
+      <div className="animate-pulse flex flex-col items-center gap-2">
+        <Heart size={40} className="text-rose-300" />
+        <span>Conectando corazones...</span>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="h-screen w-screen bg-slate-50 font-sans text-slate-900 overflow-hidden relative">
+      {/* Área de Contenido Principal */}
+      <main className="h-full w-full overflow-y-auto">
+        {activeTab === 'home' && <HomeView setTab={setActiveTab} user={user} />}
+        {activeTab === 'events' && <EventsView user={user} />}
+        {activeTab === 'games' && <GamesView user={user} />}
+        {activeTab === 'chat' && <ChatView user={user} />}
+      </main>
+
+      {/* Barra de Navegación Inferior (Estilo App Móvil) */}
+      <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 px-6 py-3 flex justify-between items-center shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)] z-50 safe-area-bottom">
+        <NavBtn icon={Home} label="Inicio" active={activeTab === 'home'} onClick={() => setActiveTab('home')} />
+        <NavBtn icon={Calendar} label="Eventos" active={activeTab === 'events'} onClick={() => setActiveTab('events')} />
+        <div className="w-px h-8 bg-slate-200 mx-2"></div>
+        <NavBtn icon={Gamepad2} label="Jugar" active={activeTab === 'games'} onClick={() => setActiveTab('games')} />
+        <NavBtn icon={MessageCircle} label="Chat" active={activeTab === 'chat'} onClick={() => setActiveTab('chat')} />
+      </nav>
+    </div>
+  );
+}
+
+const NavBtn = ({ icon: Icon, label, active, onClick }) => (
+  <button 
+    onClick={onClick}
+    className={`flex flex-col items-center gap-1 transition-all duration-300 ${
+      active ? 'text-rose-500 scale-105' : 'text-slate-400 hover:text-slate-600'
+    }`}
+  >
+    <Icon size={active ? 24 : 22} strokeWidth={active ? 2.5 : 2} />
+    <span className="text-[10px] font-medium">{label}</span>
+  </button>
+);
+
+// Lógica de Ayuda para Tres en Línea
+function calculateWinner(squares) {
+  const lines = [
+    [0, 1, 2], [3, 4, 5], [6, 7, 8],
+    [0, 3, 6], [1, 4, 7], [2, 5, 8],
+    [0, 4, 8], [2, 4, 6],
+  ];
+  for (let i = 0; i < lines.length; i++) {
+    const [a, b, c] = lines[i];
+    if (squares[a] && squares[a] === squares[b] && squares[a] === squares[c]) {
+      return squares[a];
+    }
+  }
+  return null;
+}

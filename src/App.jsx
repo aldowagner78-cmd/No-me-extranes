@@ -41,10 +41,15 @@ import {
   Bell
 } from 'lucide-react';
 
+// Importar nuevos componentes de comunicación
+import ChatLayout from './components/Communication/ChatLayout';
+import VideoCall from './components/Communication/VideoCall';
+import NotificationManager from './components/Communication/NotificationManager';
+
 // ============================================
-// COMPONENTE: Gestor de Notificaciones
+// COMPONENTE: Gestor de Notificaciones (LEGACY - Ahora en componente separado)
 // ============================================
-const NotificationManager = ({ user }) => {
+const NotificationManagerLegacy = ({ user }) => {
   const [permission, setPermission] = useState(Notification.permission);
   const lastMsgRef = useRef(null);
   const lastHugRef = useRef(null);
@@ -2056,6 +2061,9 @@ export default function App() {
   const [userProfile, setUserProfile] = useState(null);
   const [activeTab, setActiveTab] = useState('home');
   const [loading, setLoading] = useState(true);
+  const [allUsers, setAllUsers] = useState([]);
+  const [showVideoCall, setShowVideoCall] = useState(false);
+  const [activeConversationForCall, setActiveConversationForCall] = useState(null);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (u) => {
@@ -2082,6 +2090,16 @@ export default function App() {
     return () => unsubscribe();
   }, [user]);
 
+  // Obtener todos los usuarios para chats privados/grupales
+  useEffect(() => {
+    const q = query(collection(db, 'users'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const users = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      setAllUsers(users);
+    });
+    return () => unsubscribe();
+  }, []);
+
   if (loading) {
     return (
       <div className="loading-screen">
@@ -2102,7 +2120,7 @@ export default function App() {
         {activeTab === 'home' && <HomeView setTab={setActiveTab} user={user} userProfile={userProfile} />}
         {activeTab === 'events' && <EventsView user={user} userProfile={userProfile} />}
         {activeTab === 'games' && <GamesView user={user} userProfile={userProfile} />}
-        {activeTab === 'chat' && <ChatView user={user} userProfile={userProfile} />}
+        {activeTab === 'chat' && <ChatLayout user={user} userProfile={userProfile} allUsers={allUsers} />}
       </main>
 
       {user && <HugButton user={user} userProfile={userProfile} />}
